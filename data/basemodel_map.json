@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "source": "RunningHub 前端底模枚举（POST https://{www.runninghub.cn,www.runninghub.ai}/api/resource/baseModels，2026-10-21 实测两站各 49 值且一致）映射到 Civitai baseModel 取值",
+    "source": "RunningHub 前端底模枚举（POST https://{www.runninghub.cn,www.runninghub.ai}/api/resource/baseModels，2026-12-09 实测两站各 50 值且一致）映射到 Civitai baseModel 取值",
     "usage": "allow 是该 RunningHub 底模可用的 Civitai baseModel 集合（本地大小写不敏感匹配）；weight 是血统系数，用于候选排序，省略时默认 1.0；allow 为空数组表示 Civitai 上没有兼容 LoRA",
     "matching": "匹配规则见 references/civitai-lora-sync.md"
   },
@@ -68,6 +68,7 @@
   "boogu": {"allow": ["Boogu"]},
   "ideogram4": {"allow": ["Ideogram 4.0"]},
   "minimax-h3": {"allow": ["MiniMax H3"]},
+  "minimax-h3-image": {"allow": ["MiniMax H3 Image"], "note": "独立图像模型，仅匹配 MiniMax H3 Image，不兼容 MiniMax H3 视频 LoRA"},
   "ERINE": {"allow": ["Ernie"]},
   "Kolors": {"allow": ["Kolors"]},
   "Stable Cascade": {"allow": ["Stable Cascade"]},
