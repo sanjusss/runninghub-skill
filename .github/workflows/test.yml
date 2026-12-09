@@ -1,0 +1,48 @@
+name: Test skill
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 离线测试与目录校验
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      # 只有模型目录生成器需要 PyYAML，rh.py 仍只使用标准库。
+      - name: 安装目录构建依赖
+        run: python3 -m pip install PyYAML
+
+      - name: 检查 Python 语法
+        run: python3 -m py_compile scripts/rh.py scripts/build_models_registry.py scripts/check_basemodel_keys.py
+
+      - name: 运行离线单元测试
+        run: python3 -m unittest discover -s tests -v
+
+      - name: 校验提交的数据文件
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from scripts.build_models_registry import validate_registry
+          from scripts.check_basemodel_keys import validate_basemodel_map
+
+          registry = json.loads(Path("data/models.json").read_text(encoding="utf-8"))
+          validate_registry(registry)
+          basemodel_map = json.loads(Path("data/basemodel_map.json").read_text(encoding="utf-8"))
+          validate_basemodel_map(basemodel_map)
+          print(f"registry valid: {registry['total']} endpoints")
+          print(f"basemodel map valid: {sum(not key.startswith('_') for key in basemodel_map)} mappings")
+          PY

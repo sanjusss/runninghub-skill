@@ -40,7 +40,7 @@ lora-find（一次拿到公共库 + Civitai 两段候选）
 - `rh.py civitai-download <versionId> [--file-id N]`：只下载不上传（校验 `SHA256` 并写入清单）。下载前有两道守卫：模型类型必须是 `LoRA` 家族（`LORA`/`LoCon`/`DoRA`，`Checkpoint` 等会被拒绝），文件必须是 `SafeTensor` 格式（主文件不是时自动改选同版本的其他 `SafeTensor` 文件；整个版本没有时报错并列出文件清单）。
 - `rh.py lora-list`：查看本地清单（历史同步记录）。
 
-本地状态：清单在 `${RH_LORA_HOME:-~/.runninghub/loras}/manifest.json`，文件存同目录的 `files/` 下，文件名形如 `{modelId}-{versionId}-{原始文件名}`。清单的读取和写入没有加锁：不要并发运行 `lora-sync` 或 `civitai-download`，后结束的进程会覆盖先结束的进程写入的记录。
+本地状态：清单在 `${RH_LORA_HOME:-~/.runninghub/loras}/manifest.json`，文件存同目录的 `files/` 下，文件名形如 `{modelId}-{versionId}-{原始文件名}`。`lora-sync` 与 `civitai-download` 使用文件锁保护清单的读取、修改和写入；清单损坏时命令会停止，修复该文件后再同步，避免历史记录被覆盖。
 
 ## 4. 候选排序公式
 

@@ -95,12 +95,14 @@ python3 <skill目录>/scripts/rh.py <命令> [参数] --host <www.runninghub.cn|
 
 ## 数据维护
 
-`data/models.json` 由 `scripts/build_models_registry.py` 从官方文档生成，包含模型端点、参数枚举和可安全复用的默认值。使用 `rh.py models` 查询，不要把整个 JSON 文件读入对话上下文。RunningHub 更新模型后可重新构建（需要 PyYAML 与网络）：
+`data/models.json` 由 `scripts/build_models_registry.py` 从官方文档生成，包含模型端点、参数枚举和已校验的默认值。使用 `rh.py models` 查询，不要把整个 JSON 文件读入对话上下文。RunningHub 更新模型后可重新构建（需要 PyYAML 与网络）：
 
 ```bash
 python3 <skill目录>/scripts/build_models_registry.py
 ```
 
-仓库已接入 GitHub Actions：每天自动重建 `data/models.json`，内容有变化时自动开 Pull Request；并每天对比 RunningHub 底模枚举，发现新底模时自动开 issue，提醒维护者更新 `data/basemodel_map.json`。
+构建器会移除不在枚举选项中的异常默认值，受影响的必填参数必须显式传值。端点删除数超过 `max(10, 旧总数 5%)` 时会停止，人工核实后可加 `--allow-large-removal`。
+
+仓库已接入 GitHub Actions：每天自动重建 `data/models.json`，内容有变化时自动开 Pull Request；每天对比 RunningHub 底模枚举，发现差异时创建或更新 issue，恢复同步后自动关闭。PR 会运行离线单元测试，以及模型目录和底模映射语义校验。
 
 官方文档：https://www.runninghub.cn/runninghub-api-doc-cn/ （国际站同路径）。平台网页操作手册（非 API）：https://runninghub.feishu.cn/wiki/Vc77w5EaUirOY5kyTQNcrr7GnUd

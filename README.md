@@ -56,7 +56,9 @@ data/models.json                # 标准模型端点目录（参数、枚举、�
 data/basemodel_map.json         # RunningHub 底模 → Civitai baseModel 允许集与血统权重
 references/                     # 10 份按需加载的深度文档（API 参考/任务生命周期/错误码/Civitai LoRA 同步等）
 .github/workflows/update-models.yml     # 每天自动重建 data/models.json 并开 PR
-.github/workflows/check-basemodels.yml  # 每天对比底模枚举，键不一致时开 issue 提醒
+.github/workflows/check-basemodels.yml  # 每天对比底模枚举，创建、更新或关闭 issue
+.github/workflows/test.yml              # PR 离线测试与数据语义校验
+tests/                         # 使用本地模拟响应的 unittest 测试
 ```
 
 ## 数据维护
@@ -67,6 +69,14 @@ RunningHub 上新模型后重跑（需 PyYAML + 网络）：
 python3 scripts/build_models_registry.py
 ```
 
-构建器会删除文档中的输入文件示例和签名 URL 参数。任何文档页面读取失败时，默认保留现有目录，不写入不完整结果。重建结果与现有文件一致时（忽略 `builtAt` 时间戳）保留现有文件，定时任务不会因此产生空 PR。定时任务由 GitHub Actions 执行，底模映射需人工维护、由 `check-basemodels` workflow 发现差异后开 issue 提醒。
+构建器会删除文档中的输入文件示例、签名 URL 参数，以及不在枚举选项中的异常默认值；受影响的必填参数需要调用时显式传值。任何文档页面读取失败时，默认保留现有目录，不写入不完整结果。端点删除数超过 `max(10, 旧总数 5%)` 时构建会停止，人工核实后可使用 `--allow-large-removal`。重建结果与现有文件一致时（忽略 `builtAt` 时间戳）保留现有文件，定时任务不会因此产生空 PR。定时任务由 GitHub Actions 执行，底模映射需人工维护、由 `check-basemodels` workflow 发现差异后创建或更新 issue，恢复同步后自动关闭。
+
+## 测试
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+测试使用本地模拟响应，不调用收费接口；运行目录生成器测试前需准备 PyYAML。PR 会运行单元测试、Python 语法检查，以及 `data/models.json` 和 `data/basemodel_map.json` 语义校验。
 
 官方 API 文档：https://www.runninghub.cn/runninghub-api-doc-cn/

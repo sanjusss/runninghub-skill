@@ -18,8 +18,11 @@ Exit codes (the scheduled GitHub workflow depends on this contract):
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import math
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -30,25 +33,47 @@ BASEMODEL_MAP_PATH = SCRIPT_DIR.parent / "data" / "basemodel_map.json"
 ALL_HOSTS = ["www.runninghub.cn", "www.runninghub.ai"]
 BASEMODELS_PATH = "/api/resource/baseModels"
 REQUEST_TIMEOUT = 20
+REQUEST_ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = 1
 
 
 def fetch_base_models(host: str) -> list[str]:
-    """POST {} to one site and return its base model enum."""
+    """POST {} to one site and return its base model enum.
+
+    Network failures, 429, and 5xx responses get three attempts with bounded
+    linear backoff. Permanent HTTP errors and response parse errors do not
+    retry. The dual-host union and diff behavior stays in main/diff_lines.
+    """
     url = f"https://{host}{BASEMODELS_PATH}"
     req = urllib.request.Request(
         url, method="POST", data=b"{}",
         headers={"Content-Type": "application/json",
                  "User-Agent": "runninghub-skill/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            status = getattr(resp, "status", 200)
-            text = resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{host}: HTTP {e.code} from {url}") from e
-    except (urllib.error.URLError, OSError) as e:
-        raise RuntimeError(f"{host}: network error: {e}") from e
-    if status >= 400:
-        raise RuntimeError(f"{host}: HTTP {status} from {url}")
+    for attempt in range(1, REQUEST_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+                status = getattr(resp, "status", 200) or 200
+                text = resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            retryable = e.code == 429 or e.code >= 500
+            if retryable and attempt < REQUEST_ATTEMPTS:
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            raise RuntimeError(f"{host}: HTTP {e.code} from {url}") from e
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            if attempt < REQUEST_ATTEMPTS:
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            raise RuntimeError(f"{host}: network error: {e}") from e
+        if status >= 400:
+            retryable = status == 429 or status >= 500
+            if retryable and attempt < REQUEST_ATTEMPTS:
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            raise RuntimeError(f"{host}: HTTP {status} from {url}")
+        break
+    else:
+        raise RuntimeError(f"{host}: request failed after {REQUEST_ATTEMPTS} attempts")
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as e:
@@ -64,14 +89,53 @@ def fetch_base_models(host: str) -> list[str]:
     return data
 
 
+def validate_basemodel_map(raw: dict) -> None:
+    """Validate allow lists and lineage weights before using the mapping."""
+    if not isinstance(raw, dict):
+        raise ValueError("top-level JSON value must be an object")
+    if "_meta" in raw and not isinstance(raw["_meta"], dict):
+        raise ValueError("_meta must be an object")
+    for key, entry in raw.items():
+        if not isinstance(key, str):
+            raise ValueError("base model keys must be strings")
+        if key.startswith("_"):
+            continue
+        if not key:
+            raise ValueError("base model keys must be non-empty strings")
+        if not isinstance(entry, dict):
+            raise ValueError(f"{key}: mapping entry must be an object")
+        allow = entry.get("allow")
+        if not isinstance(allow, list) \
+                or not all(isinstance(value, str) and value for value in allow):
+            raise ValueError(f"{key}: allow must be an array of non-empty strings")
+        folded = [value.casefold() for value in allow]
+        if len(folded) != len(set(folded)):
+            raise ValueError(f"{key}: allow contains case-insensitive duplicates")
+        if "note" in entry and not isinstance(entry["note"], str):
+            raise ValueError(f"{key}: note must be a string")
+        weight = entry.get("weight")
+        if weight is None:
+            continue
+        if not isinstance(weight, dict):
+            raise ValueError(f"{key}: weight must be an object")
+        for base_model, value in weight.items():
+            if base_model not in allow:
+                raise ValueError(f"{key}: weight key {base_model!r} is not in allow")
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{key}: weight for {base_model!r} must be finite and non-negative")
+
+
 def load_file_keys() -> set[str]:
-    """Read the map file and return its top-level keys, skipping "_"-prefixed ones."""
+    """Read and validate the map, returning keys except "_"-prefixed metadata."""
     try:
         raw = json.loads(BASEMODEL_MAP_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         raise RuntimeError(f"cannot read {BASEMODEL_MAP_PATH}: {e}") from e
-    if not isinstance(raw, dict):
-        raise RuntimeError(f"{BASEMODEL_MAP_PATH}: top-level JSON value is not an object")
+    try:
+        validate_basemodel_map(raw)
+    except ValueError as e:
+        raise RuntimeError(f"invalid {BASEMODEL_MAP_PATH}: {e}") from e
     return {key for key in raw if not key.startswith("_")}
 
 

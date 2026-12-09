@@ -27,6 +27,7 @@ import datetime
 import hashlib
 import http.client
 import json
+import math
 import mimetypes
 import os
 import re
@@ -36,6 +37,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -62,8 +64,7 @@ CIVITAI_LINK_RE = re.compile(
 # Model types whose files RHLoraLoader can load (checkpoint/embedding/etc. cannot).
 CIVITAI_LORA_TYPES = {"LORA", "LoCon", "DoRA"}
 CIVITAI_SORTS = ["Highest Rated", "Most Downloaded", "Newest", "Most Liked",
-                 "Most Discussed", "Most Collected", "Most Images",
-                 "Highest Weighted", "Random"]
+                 "Most Discussed", "Most Collected", "Most Images", "Oldest"]
 CIVITAI_RETRY_CAP = 5        # retries per request on 429/5xx/network errors
 CIVITAI_BACKOFF_MAX = 30.0   # seconds between retries
 
@@ -82,8 +83,7 @@ class ApiError(Exception):
 
 
 def resolve_key(args) -> str:
-    key = getattr(args, "key", None) or os.environ.get("RUNNINGHUB_API_KEY", "")
-    key = key.strip()
+    key = os.environ.get("RUNNINGHUB_API_KEY", "").strip()
     if not key:
         print("No API key. Export RUNNINGHUB_API_KEY. "
               "Create keys at https://www.runninghub.cn/enterprise-api/consumerApi",
@@ -108,6 +108,15 @@ def display_url(url: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
 
 
+def read_http_response(resp, url: str) -> bytes:
+    """Read a response body and expose interrupted reads to polling retries."""
+    try:
+        return resp.read()
+    except (http.client.HTTPException, OSError) as exc:
+        raise ApiError(f"interrupted HTTP response from {display_url(url)}: "
+                       f"{type(exc).__name__}: {exc}", retryable=True) from exc
+
+
 def http_request(method: str, url: str, *, headers=None, body=None, timeout=120,
                  allow_empty: bool = False) -> dict:
     req = urllib.request.Request(url, method=method, data=body)
@@ -117,10 +126,10 @@ def http_request(method: str, url: str, *, headers=None, body=None, timeout=120,
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             status = getattr(resp, "status", 200)
-            payload = resp.read()
+            payload = read_http_response(resp, url)
     except urllib.error.HTTPError as e:
         status = e.code
-        payload = e.read()
+        payload = read_http_response(e, url)
     except urllib.error.URLError as e:
         raise ApiError(f"network error: {e.reason}", retryable=True) from e
     if not payload and allow_empty and 200 <= status < 300:
@@ -514,7 +523,8 @@ def civitai_request(path: str, params: dict | None = None, *, token: str = "") -
     key exists (skips the edge cache); exponential backoff 1s→30s on
     429/5xx/network errors (Retry-After honored, capped), max CIVITAI_RETRY_CAP retries.
     """
-    qs = urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v is not None})
+    qs = urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v is not None},
+                                doseq=True)
     url = f"https://{CIVITAI_HOST}{path}"
     if qs:
         url = f"{url}?{qs}"
@@ -593,6 +603,34 @@ def lora_home() -> Path:
     return Path(home).expanduser() if home else Path.home() / ".runninghub" / "loras"
 
 
+@contextmanager
+def manifest_lock():
+    """Serialize the complete LoRA manifest read/modify/write operation."""
+    home = lora_home()
+    home.mkdir(parents=True, exist_ok=True)
+    lock_path = home / "manifest.lock"
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def load_manifest() -> dict:
     path = lora_home() / "manifest.json"
     try:
@@ -600,21 +638,23 @@ def load_manifest() -> dict:
     except FileNotFoundError:
         return {"loras": []}
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"LoRA manifest is damaged ({exc}); continuing with an empty manifest — "
-              f"restore {path} before the next sync or the history is overwritten",
-              file=sys.stderr)
-        return {"loras": []}
-    if isinstance(data, dict) and isinstance(data.get("loras"), list):
-        return data
-    return {"loras": []}
+        raise ApiError(f"cannot read LoRA manifest {path}: {exc}; restore the file "
+                       "before downloading or syncing again") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("loras"), list):
+        raise ApiError(f"invalid LoRA manifest {path}: expected an object with a "
+                       "'loras' array; restore the file before downloading or syncing again")
+    return data
 
 
 def save_manifest(manifest: dict) -> None:
     home = lora_home()
     home.mkdir(parents=True, exist_ok=True)
-    tmp = home / f".manifest.json.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, home / "manifest.json")
+    tmp = home / f".manifest.json.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    try:
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, home / "manifest.json")
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def manifest_entry(manifest: dict, version_id) -> dict | None:
@@ -713,7 +753,7 @@ def civitai_search(query: str, *, allowed: list[str] | None = None, base: str | 
     results: list[dict] = []
     cursor = None
     for _ in range(50):
-        params = {"query": query, "types": "LORA", "limit": page_size}
+        params = {"query": query, "types": sorted(CIVITAI_LORA_TYPES), "limit": page_size}
         if sort:
             params["sort"] = sort
         if period:
@@ -843,16 +883,20 @@ def query_param(url: str, name: str) -> str | None:
 
 
 def civitai_download(version_id: int, file_id: int | None, *, token: str) -> dict:
-    """Precheck via /mini, stream to <lora home>/files/{modelId}-{versionId}-{name}
-    with Range resume, verify SHA256, then record the download in the manifest."""
+    with manifest_lock():
+        # Validate the existing history before starting any network requests.
+        manifest = load_manifest()
+        return _civitai_download(version_id, file_id, token=token, manifest=manifest)
+
+
+def _civitai_download(version_id: int, file_id: int | None, *, token: str,
+                      manifest: dict) -> dict:
+    """Download while the caller holds the manifest lock, then record the file."""
     mini = civitai_request(f"/api/v1/model-versions/mini/{version_id}", token=token)
     # /mini lacks modelId/trainedWords/per-file hashes — the full version endpoint
     # fills the manifest and pins SHA256 to the requested file (mini's top-level
     # hashes describe the primary file only).
-    try:
-        detail = civitai_request(f"/api/v1/model-versions/{version_id}", token=token)
-    except ApiError:
-        detail = {}
+    detail = civitai_request(f"/api/v1/model-versions/{version_id}", token=token)
     early = parse_iso_timestamp(mini.get("earlyAccessEndsAt"))
     if early is not None and early.tzinfo is None:
         early = early.replace(tzinfo=datetime.timezone.utc)
@@ -1024,7 +1068,6 @@ def civitai_download(version_id: int, file_id: int | None, *, token: str) -> dic
         "syncedAt": None,
         "status": "downloaded",
     }
-    manifest = load_manifest()
     upsert_manifest(manifest, entry)
     return {**entry, "fileId": part_id, "fileName": name,
             "sizeMB": round(target.stat().st_size / (1 << 20), 1)}
@@ -1214,6 +1257,49 @@ def cmd_models_info(args):
 # sample copy in them, and silently submitting a paid task with sample text
 # is worse than failing fast.
 PROMPT_PARAM_KEYS = {"prompt", "text", "lyrics", "content", "input_text"}
+JSON_NUMBER_RE = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+
+def autofill_required_defaults(payload: dict, params: list[dict]) -> dict:
+    """Validate every eligible registry default before adding any of them."""
+    eligible = [p for p in params
+                if p["key"] not in payload and p["key"] not in PROMPT_PARAM_KEYS
+                and p.get("required") and "default" in p
+                and p["type"] in ("LIST", "BOOL", "NUMBER")]
+    for p in eligible:
+        options = p.get("options")
+        if options is not None and str(p["default"]) not in {str(v) for v in options}:
+            raise ValueError(f'invalid default for required param "{p["key"]}": '
+                             f'{p["default"]!r} is not in options {options!r}')
+    for p in eligible:
+        default = str(p["default"]) if p["type"] == "LIST" else p["default"]
+        payload.setdefault(p["key"], default)
+    return payload
+
+
+def coerce_model_value(value: str, param_type: str | None,
+                       no_coerce: bool = False):
+    """Convert CLI text according to the registry type without changing strings."""
+    if param_type in ("STRING", "LIST"):
+        return value
+    if param_type == "BOOL":
+        if value in ("true", "false"):
+            return value == "true"
+        return value
+    if param_type == "NUMBER":
+        if not JSON_NUMBER_RE.fullmatch(value):
+            raise ValueError(f"invalid NUMBER value {value!r}: expected a JSON number "
+                             "such as 1, -0.5, or 1e-3")
+        number = json.loads(value)
+        if isinstance(number, float) and not math.isfinite(number):
+            raise ValueError(f"invalid NUMBER value {value!r}: number must be finite")
+        return value if no_coerce else number
+    if no_coerce or not JSON_NUMBER_RE.fullmatch(value):
+        return value
+    number = json.loads(value)
+    if isinstance(number, float) and not math.isfinite(number):
+        return value
+    return number
 
 
 def cmd_model_run(args):
@@ -1224,52 +1310,47 @@ def cmd_model_run(args):
     payload = {}
     if args.prompt is not None:
         payload["prompt"] = args.prompt
+    pending_uploads = {}
     for kv in args.param or []:
         try:
             k, v = kv.split("=", 1)
         except ValueError:
             print(f'bad --param "{kv}" — expected key=value', file=sys.stderr); sys.exit(2)
-        if v.startswith("@"):                                    # local file → upload
+        if v.startswith("@"):
             if not Path(v[1:]).is_file():
                 print(f'bad --param "{kv}" — file not found: {v[1:]}', file=sys.stderr); sys.exit(2)
-            up = upload_media(key, host, v[1:])
-            v = up.get("download_url") or up.get("fileName")
+            # Defer uploads until every local validation has passed.
+            pending_uploads[k] = v[1:]
         elif v.startswith("json:"):
             try:
                 v = json.loads(v[5:])
             except json.JSONDecodeError as e:
                 print(f'bad --param "{kv}" — invalid json: value: {e}', file=sys.stderr); sys.exit(2)
-        elif v in ("true", "false"):
-            # Match the type the registry default uses: BOOL params carry a
-            # JSON boolean, LIST enums carry the literal "true"/"false" strings.
-            if meta_params.get(k, {}).get("type") == "BOOL":
-                v = (v == "true")
-        elif re.fullmatch(r"-?\d+(\.\d+)?", v):
-            # Only NUMBER params (and params unknown to the registry) get JSON
-            # numbers; LIST enums use numeric strings (duration='5') and STRING
-            # params must stay strings — matching what default-fill would send.
-            if meta_params.get(k, {}).get("type") != "LIST":
-                v = json.loads(v) if not args.no_coerce else v
+            pending_uploads.pop(k, None)
+        else:
+            try:
+                v = coerce_model_value(v, meta_params.get(k, {}).get("type"),
+                                       getattr(args, "no_coerce", False))
+            except ValueError as exc:
+                print(f'bad --param "{kv}" — {exc}', file=sys.stderr)
+                sys.exit(2)
+            pending_uploads.pop(k, None)
         payload[k] = v
-    # Auto-fill documented defaults ONLY for enum/bool/number params. The
-    # "defaults" of required STRING/FILE/ARRAY params in the docs are sample
-    # copy (sample image URLs, sample lyrics) — silently submitting them
-    # launches a paid task on sample data, so those must be passed explicitly.
     if meta:
-        for p in meta["params"]:
-            if p["key"] in PROMPT_PARAM_KEYS:
-                continue
-            if p["key"] not in payload and p.get("required") and "default" in p \
-                    and p["type"] in ("LIST", "BOOL", "NUMBER"):
-                payload.setdefault(p["key"], p["default"])
-    missing = [k for k, p in meta_params.items()
-               if p.get("required") and k not in payload
-               and (k in PROMPT_PARAM_KEYS or p["type"] in ("STRING", "FILE", "ARRAY"))]
+        try:
+            autofill_required_defaults(payload, meta["params"])
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(2)
+    missing = [k for k, p in meta_params.items() if p.get("required") and k not in payload]
     if missing:
         print(f'missing required param(s): {", ".join(missing)} — '
               f'pass them via --param k=v (prompt also accepts --prompt)',
               file=sys.stderr)
         sys.exit(2)
+    for k, file_path in pending_uploads.items():
+        up = upload_media(key, host, file_path)
+        payload[k] = up.get("download_url") or up.get("fileName")
     resp = api_v2(key, host, f"/openapi/v2/{args.endpoint}", payload)
     task_id = str(resp.get("taskId") or "")
     if not task_id:
@@ -1405,26 +1486,26 @@ def cmd_civitai_download(args):
 
 def cmd_lora_sync(args):
     key, host = resolve_key(args), resolve_host(args)
-    manifest = load_manifest()
-    entry = manifest_entry(manifest, args.version_id)
-    if entry and entry.get("rhFileName") and entry.get("rhHost") == host:
-        emit({"versionId": args.version_id, "rhFileName": entry["rhFileName"],
-              "localPath": entry.get("localPath"), "reused": True,
-              "hint": "already synced to this host — put rhFileName into "
-                      "RHLoraLoader.file_name"})
-        return
-    if not (entry and entry.get("localPath") and Path(entry["localPath"]).is_file()):
-        token = civitai_key(required=False)
-        entry = civitai_download(args.version_id, None, token=token)
-        manifest = load_manifest()  # civitai_download rewrote it
-    upload = upload_lora(key, host, entry["localPath"], args.name or entry.get("name"))
-    stored = manifest_entry(manifest, args.version_id) or entry
-    if args.name:
-        stored["name"] = args.name
-    stored.update({"rhFileName": upload.get("fileName"), "rhHost": host,
-                   "status": "synced",
-                   "syncedAt": datetime.datetime.now(datetime.timezone.utc).isoformat()})
-    upsert_manifest(manifest, stored)
+    with manifest_lock():
+        manifest = load_manifest()
+        entry = manifest_entry(manifest, args.version_id)
+        if entry and entry.get("rhFileName") and entry.get("rhHost") == host:
+            emit({"versionId": args.version_id, "rhFileName": entry["rhFileName"],
+                  "localPath": entry.get("localPath"), "reused": True,
+                  "hint": "already synced to this host — put rhFileName into "
+                          "RHLoraLoader.file_name"})
+            return
+        if not (entry and entry.get("localPath") and Path(entry["localPath"]).is_file()):
+            token = civitai_key(required=False)
+            entry = _civitai_download(args.version_id, None, token=token, manifest=manifest)
+        upload = upload_lora(key, host, entry["localPath"], args.name or entry.get("name"))
+        stored = manifest_entry(manifest, args.version_id) or entry
+        if args.name:
+            stored["name"] = args.name
+        stored.update({"rhFileName": upload.get("fileName"), "rhHost": host,
+                       "status": "synced",
+                       "syncedAt": datetime.datetime.now(datetime.timezone.utc).isoformat()})
+        upsert_manifest(manifest, stored)
     emit({"versionId": args.version_id, "rhFileName": upload.get("fileName"),
           "localPath": stored.get("localPath"), "reused": bool(upload.get("reused")),
           "hint": "put rhFileName into RHLoraLoader.file_name "
@@ -1452,13 +1533,23 @@ def cmd_lora_list(args):
 # Argument wiring
 # ---------------------------------------------------------------------------
 
+def positive_finite_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a number greater than zero") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number greater than zero")
+    return seconds
+
+
 def add_run_options(p: argparse.ArgumentParser, default_timeout: float = 900,
                     include_no_wait: bool = True) -> None:
     if include_no_wait:
         p.add_argument("--no-wait", dest="wait", action="store_false",
                        help="submit only; print taskId for later polling")
     p.set_defaults(wait=True)
-    p.add_argument("--timeout", type=float, default=default_timeout,
+    p.add_argument("--timeout", type=positive_finite_seconds, default=default_timeout,
                    help="max seconds to poll (default 900)")
     p.add_argument("--quiet", action="store_true", help="no per-poll status lines")
     p.add_argument("--outdir",
@@ -1468,10 +1559,8 @@ def add_run_options(p: argparse.ArgumentParser, default_timeout: float = 900,
 
 
 def add_global(p: argparse.ArgumentParser, suppress: bool = False) -> None:
-    # On subparsers use SUPPRESS so an explicit main-parser --key/--host
-    # (placed before the subcommand) is not clobbered by subparser defaults.
+    # Keep a main-parser --host when the subcommand parser applies its defaults.
     default = argparse.SUPPRESS if suppress else None
-    p.add_argument("--key", default=default, help=argparse.SUPPRESS)
     p.add_argument("--host", default=default,
                    help="www.runninghub.cn (default) or www.runninghub.ai")
 

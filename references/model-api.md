@@ -12,13 +12,13 @@
 当前端点目录在 `data/models.json`，包含参数枚举和可安全复用的默认值。不要直接读取整个文件，使用以下命令查询：
 
 ```bash
-rh.py models                       # 按任务类型实时统计
+rh.py models                       # 统计当前目录的任务类型
 rh.py models --task text-to-video  # 某类任务的全部模型
 rh.py models --kw kling            # 关键词搜（厂商/名称/描述）
 rh.py models --info kling-video-o3-pro/text-to-video   # 某模型的全部参数
 ```
 
-任务类型以 `models` 命令的实时统计为准（text-to-video、image-to-video、text-to-image、image-to-image、reference-to-video、text-to-audio、text-to-music、video-tools、image-to-3d、prompt-enhance 等 20+ 类，官方文档会不定期增删）。
+任务类型以 `models` 命令的当前目录统计为准（text-to-video、image-to-video、text-to-image、image-to-image、reference-to-video、text-to-audio、text-to-music、video-tools、image-to-3d、prompt-enhance 等 20+ 类，官方文档会不定期增删）。
 
 选型建议：官方稳定版 > 低价渠道版（便宜但不稳定，描述里会注明）；pro 画质好、fast/turbo 快、lite 便宜；需要真人/主体一致性认准 reference-to-video 类。
 
@@ -29,7 +29,7 @@ rh.py model <endpoint> --prompt "..." --param k=v ... --timeout 1800
 ```
 
 - `--prompt` 对应模型的 prompt 参数；TTS 等个别模型的主参数名是 `text`，用 `--param text=...` 传
-- **默认值只对枚举、布尔、数值型必填参数自动补齐**，例如 `aspectRatio`、`duration`、`resolution`。
+- **默认值只对枚举、布尔、数值型必填参数自动补齐**，例如 `aspectRatio`、`duration`、`resolution`。需要自动补入的默认值不在枚举选项中时，脚本会拒绝提交；生成器也会移除这类异常默认值，需要用户显式选择参数。
 - **必填的字符串、URL、文件类参数不会自动填默认值**。文档里的默认值可能是示例文案或图片链接；缺少参数时脚本会直接退出（退出码 2），避免使用官方示例数据创建收费任务
 - `--param k=true/false`：BOOL 型参数自动转布尔；枚举型参数按文档以字符串发送
 - `--param k=数字`：数值型（NUMBER）参数转 JSON 数字；枚举型参数（如 `duration=5`）保持字符串，与文档枚举一致
