@@ -1,8 +1,8 @@
 {
  "version": 2,
- "builtAt": "2026-12-09T05:14:58+00:00",
+ "builtAt": "2026-12-12T18:34:59+00:00",
  "source": "https://www.runninghub.cn/runninghub-api-doc-cn/llms.txt",
- "total": 458,
+ "total": 460,
  "endpoints": [
   {
    "endpoint": "tripo/convert",
@@ -2776,6 +2776,110 @@
    "docUrl": "https://www.runninghub.cn/runninghub-api-doc-cn/api-448183188"
   },
   {
+   "endpoint": "hunyuan3d-v3.6/image-to-3d",
+   "title": "混元图生3D模型v3.6",
+   "task": "image-to-3d",
+   "outputType": "3d",
+   "category": "3D 生成与处理",
+   "vendor": "",
+   "description": "混元 3D 3.6 图生模型用一张正视图生成三维模型，也可以再补后、左、右、顶、底和两个 45 度侧前视图。单图和多图、白模和带纹理分开计成本。适合从产品图或角色图出可下载模型。",
+   "params": [
+    {
+     "key": "imageUrl",
+     "type": "STRING",
+     "description": "正视图。单边 128 到 5000，小于 10MB。jpg、png、jpeg、webp。\n\n支持的文件格式：JPG, JPEG, PNG, WEBP.",
+     "required": true
+    },
+    {
+     "key": "multiViewImages",
+     "type": "ARRAY",
+     "itemType": "string",
+     "description": "多视角补充图片。正视图用 imageUrl。每个视角一张，至少再给一个其他视角才算多图。"
+    },
+    {
+     "key": "generateType",
+     "type": "LIST",
+     "options": [
+      "Normal",
+      "Geometry"
+     ],
+     "default": "Normal",
+     "description": "生成类型。Normal 带纹理，Geometry 为白模。",
+     "required": true
+    },
+    {
+     "key": "faceCount",
+     "type": "NUMBER",
+     "default": 2000000,
+     "description": "目标面数，范围 1000 到 2000000。"
+    },
+    {
+     "key": "faceStrictMode",
+     "type": "BOOL",
+     "default": false,
+     "description": "是否按目标面数强制生成。关闭时模型会按几何误差调整面数。"
+    },
+    {
+     "key": "enablePbr",
+     "type": "BOOL",
+     "default": false,
+     "description": "是否生成 PBR 纹理。仅 Normal 生效，Geometry 传入后忽略。"
+    },
+    {
+     "key": "seamLess",
+     "type": "BOOL",
+     "default": false,
+     "description": "贴图偏好。开为优先减少接缝，关为优先保留细节。仅 Normal 生效。"
+    },
+    {
+     "key": "texRes",
+     "type": "LIST",
+     "options": [
+      "2k",
+      "4k",
+      "8k"
+     ],
+     "default": "4k",
+     "description": "贴图分辨率。仅 Normal 生效。"
+    },
+    {
+     "key": "texFmt",
+     "type": "LIST",
+     "options": [
+      "jpeg",
+      "png",
+      "jpg",
+      "webp"
+     ],
+     "default": "jpeg",
+     "description": "贴图格式。仅 Normal 生效。"
+    },
+    {
+     "key": "bakeLighting",
+     "type": "BOOL",
+     "default": false,
+     "description": "是否把输入图的光照烘焙进贴图。仅 Normal 生效。"
+    },
+    {
+     "key": "resultFormat",
+     "type": "LIST",
+     "options": [
+      "STL",
+      "USDZ",
+      "FBX"
+     ],
+     "description": "额外只要一种格式。留空则默认返回 obj 和 glb；Geometry 默认 glb。"
+    },
+    {
+     "key": "aoStrength",
+     "type": "NUMBER",
+     "default": 0,
+     "description": "环境光遮蔽强度，0 到 1。只在多视角且 Normal 时下发，单图会丢掉。"
+    }
+   ],
+   "docUrl": "https://www.runninghub.cn/runninghub-api-doc-cn/api-546782835"
+  },
+  {
    "endpoint": "miora-3d/image-to-3d",
    "title": "Miora-3D 图生3D",
    "task": "image-to-3d",
@@ -4321,7 +4425,7 @@
      "key": "safetyTolerance",
      "type": "NUMBER",
      "default": 2,
-     "description": "内容审核容忍度，0 最严，7 最宽，默认 2。未获批准的等级会返回 422。"
+     "description": "内容审核容忍度，0最严，默认 2。"
     },
     {
      "key": "mask",
@@ -4444,7 +4548,7 @@
      "key": "safetyTolerance",
      "type": "NUMBER",
      "default": 2,
-     "description": "内容审核容忍度，0 最严，7 最宽，默认 2。未获批准的等级会返回 422。"
+     "description": "内容审核容忍度，0最严，默认 2。"
     },
     {
      "key": "mask",
@@ -18996,6 +19100,111 @@
    "docUrl": "https://www.runninghub.cn/runninghub-api-doc-cn/api-448183187"
   },
   {
+   "endpoint": "hunyuan3d-v3.6/text-to-3d",
+   "title": "混元文生3D模型v3.6",
+   "task": "text-to-3d",
+   "outputType": "3d",
+   "category": "3D 生成与处理",
+   "vendor": "",
+   "description": "混元 3D 3.6 文生模型根据中文提示词生成三维模型。可以出带纹理的模型，也可以只要白模，并调整目标面数和纹理风格。适合从一段描述直接出概念模型和可下载的 obj、glb。",
+   "params": [
+    {
+     "key": "prompt",
+     "type": "STRING",
+     "maxLength": 1024,
+     "description": "中文正向提示词，最多 1024 个 UTF-8 字符。不能和图片同时传。",
+     "required": true
+    },
+    {
+     "key": "style",
+     "type": "LIST",
+     "options": [
+      "qinghuaci",
+      "china_style",
+      "sculpture",
+      "cartoon",
+      "cyberpunk"
+     ],
+     "description": "纹理风格。仅文本输入可用，留空表示不带风格。"
+    },
+    {
+     "key": "generateType",
+     "type": "LIST",
+     "options": [
+      "Normal",
+      "Geometry"
+     ],
+     "default": "Normal",
+     "description": "生成类型。Normal 带纹理，Geometry 为白模。",
+     "required": true
+    },
+    {
+     "key": "faceCount",
+     "type": "NUMBER",
+     "default": 2000000,
+     "description": "目标面数，范围 1000 到 2000000。"
+    },
+    {
+     "key": "faceStrictMode",
+     "type": "BOOL",
+     "default": false,
+     "description": "是否按目标面数强制生成。关闭时模型会按几何误差调整面数。"
+    },
+    {
+     "key": "enablePbr",
+     "type": "BOOL",
+     "default": false,
+     "description": "是否生成 PBR 纹理。仅 Normal 生效，Geometry 传入后忽略。"
+    },
+    {
+     "key": "seamLess",
+     "type": "BOOL",
+     "default": false,
+     "description": "贴图偏好。开为优先减少接缝，关为优先保留细节。仅 Normal 生效。"
+    },
+    {
+     "key": "texRes",
+     "type": "LIST",
+     "options": [
+      "2k",
+      "4k",
+      "8k"
+     ],
+     "default": "4k",
+     "description": "贴图分辨率。仅 Normal 生效。"
+    },
+    {
+     "key": "texFmt",
+     "type": "LIST",
+     "options": [
+      "jpeg",
+      "png",
+      "jpg",
+      "webp"
+     ],
+     "default": "jpeg",
+     "description": "贴图格式。仅 Normal 生效。"
+    },
+    {
+     "key": "bakeLighting",
+     "type": "BOOL",
+     "default": false,
+     "description": "是否把输入图的光照烘焙进贴图。仅 Normal 生效。"
+    },
+    {
+     "key": "resultFormat",
+     "type": "LIST",
+     "options": [
+      "STL",
+      "USDZ",
+      "FBX"
+     ],
+     "description": "额外只要一种格式。留空则默认返回 obj 和 glb；Geometry 默认 glb。"
+    }
+   ],
+   "docUrl": "https://www.runninghub.cn/runninghub-api-doc-cn/api-546782834"
+  },
+  {
    "endpoint": "miora-3d/text-to-3d",
    "title": "Miora-3D 文生3D",
    "task": "text-to-3d",
@@ -22180,7 +22389,7 @@
      "key": "safetyTolerance",
      "type": "NUMBER",
      "default": 2,
-     "description": "内容审核容忍度，0 最严，7 最宽，默认 2。未获批准的等级会返回 422。"
+     "description": "内容审核容忍度，0最严，默认 2。"
     },
     {
      "key": "boundingBoxes",
@@ -22289,7 +22498,7 @@
      "key": "safetyTolerance",
      "type": "NUMBER",
      "default": 2,
-     "description": "内容审核容忍度，0 最严，7 最宽，默认 2。未获批准的等级会返回 422。"
+     "description": "内容审核容忍度，0最严，默认 2。"
     },
     {
      "key": "boundingBoxes",
